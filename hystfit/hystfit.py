@@ -135,9 +135,10 @@ class Fit(unsatfit.Fit):
         f.delta_theta = 0.001  # Test with low precision
         f.max_se = 1
         h = f.h(p, x)
-        self.check(int(sum(h) * 100000), 92429737)
+        np.testing.assert_allclose(h[:5], f.dry_h(se[:5]), rtol=1e-12, atol=1e-12)
         # Test contact method
-        self.check(int(f.contact(100, 0.2) * 100000), 56289)
+        f.cos_g0 = f.contact(200, 0.2)
+        np.testing.assert_allclose(f.h(p, [0.2], cont=False), [200], rtol=1e-12)
         # Test smooth_theta method
         self.check(int(sum(self.smooth_theta(se) * 1000)), 124795)
         # Test opt method
@@ -146,7 +147,17 @@ class Fit(unsatfit.Fit):
         x = se * (f.theta_s - f.theta_r) + f.theta_r
         f.opt(h, x)
         assert f.r2 > 0.999, f'Precision error. R2 = {f.r2:.5f}'
-        self.check(int(sum(f.hyst) * 1000000), 501368)
+        x = np.array([0.20, 0.21, 0.22, 0.24, 0.26, 0.29])
+        expected = (0.33, 0.31)
+        generating = Fit()
+        generating.set_vg(0.33, 0.05, 1 / 180, 1.65)
+        generating.cos_g0 = generating.contact(200, x[0])
+        h = np.asarray(generating.h(expected, x, cont=False))
+        fitted = Fit()
+        fitted.set_vg(0.33, 0.05, 1 / 180, 1.65)
+        fitted.opt(h, x)
+        assert fitted.success
+        np.testing.assert_allclose(fitted.hyst, expected, rtol=0, atol=1e-4)
         if self.debug:
             print('Test complete without error.')
 
@@ -243,9 +254,17 @@ class Fit(unsatfit.Fit):
                 t = max_t
             while t != theta:
                 dt = t - theta
-                if self.dry_se(
-                        h) * self.max_se < se(theta) and dt < 0 or h == 0:
-                    h = self.dry_h(se(theta))
+                if self.max_se == 1 and t == self.theta_s:
+                    h = 0
+                    theta = t
+                    continue
+                if self.max_se == 1 and dt < 0 and h >= self.dry_h(se(theta)):
+                    h = self.dry_h(se(t))
+                    theta = t
+                    continue
+                if (self.max_se != 1 and
+                        self.dry_se(h) * self.max_se < se(theta) and dt < 0) or h == 0:
+                    h = self.dry_h(se(t))
                     theta = t
                     continue
                 if abs(dt) > self.delta_theta:
@@ -280,7 +299,7 @@ class Fit(unsatfit.Fit):
 
         returns cos(contact angle)
         """
-        se = theta / (self.theta_s - self.theta_r) + self.theta_r
+        se = (theta - self.theta_r) / (self.theta_s - self.theta_r)
         if se >= 1:
             return 1
         cos_g = h / self.dry_h(se) * self.cos_gr
